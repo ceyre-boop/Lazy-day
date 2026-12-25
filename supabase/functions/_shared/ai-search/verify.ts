@@ -1,9 +1,8 @@
 import type { Candidate } from '../types.ts'
 import { cleanText } from '../normalize.ts'
 import { localToUtcIso } from '../tz.ts'
-import type { AiEvent, InvalidItem } from './schema.ts'
+import type { AiEvent } from './schema.ts'
 import { validateAiEvent } from './schema.ts'
-import { normalizeUrl, type FetchedPage } from './pages.ts'
 
 const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec']
 const MONTH_FULL = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december']
@@ -11,8 +10,8 @@ const MONTH_FULL = ['january', 'february', 'march', 'april', 'may', 'june', 'jul
 const squash = (s: string) => s.replace(/\s+/g, ' ').trim().toLowerCase()
 
 /**
- * Letters and digits only, Unicode-folded. Fetched pages come back as markdown ("**Nov** 14", "[Fri](...)",
- * non-breaking spaces, curly quotes), so a faithful copy of the visible text rarely matches byte for byte.
+ * Letters and digits only, Unicode-folded. Pages use non-breaking spaces, curly quotes and stray markup,
+ * so a faithful copy of the visible text rarely matches byte for byte.
  * The date itself is still checked separately in both the quote and the page.
  */
 export const loose = (s: string) => s.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '')
@@ -46,7 +45,46 @@ export function timeAppearsIn(text: string, hhmm: string): boolean {
       ? `\\b${h12}(?::00)?\\s*${mer}\\.?m\\b\\.?`
       : `\\b${h12}:${mm}\\s*${mer}\\.?m\\b\\.?`
   const twentyFour = `\\b${String(H).padStart(2, '0')}:${mm}\\b`
-  return new RegExp(`${twelve}|${twentyFour}`).test(t)
+  if (new RegExp(`${twelve}|${twentyFour}`).test(t)) return true
+  // "2:00 - 3:00pm": the start shares the end's am/pm, as long as it comes before it on the clock.
+  const range = new RegExp(`\\b${h12}${M === 0 ? '(?::00)?' : `:${mm}`}\\s*[-–—]\\s*(\\d{1,2})(?::(\\d{2}))?\\s*${mer}\\.?m\\b`, 'g')
+  return [...t.matchAll(range)].some((m) => (Number(m[1]) % 12) * 60 + Number(m[2] ?? 0) > (H % 12) * 60 + M)
+}
+
+/** Every place `needle` starts in `hay`. */
+function positions(hay: string, needle: string): number[] {
+  const out: number[] = []
+  if (needle) for (let i = hay.indexOf(needle); i >= 0; i = hay.indexOf(needle, i + 1)) out.push(i)
+  return out
+}
+
+const MAX_GAP = 300 // letters and digits between an event's title and its date
+
+/**
+ * The stretch of page around one event: where its title and its date stand closest together. A listing page
+ * holds many events, so a date, time or price from elsewhere on it proves nothing about this one.
+ * Null when the title or the evidence isn't on the page, or they are too far apart.
+ */
+export function excerptFor(page: string, title: string, evidence: string): string | null {
+  let s = ''
+  const at: number[] = [] // letter in s -> its place in page
+  for (let i = 0; i < page.length; i++) {
+    for (const c of loose(page[i])) {
+      s += c
+      at.push(i)
+    }
+  }
+  const t = loose(title)
+  const e = loose(evidence)
+  let best: { gap: number; from: number; to: number } | null = null
+  const dates = positions(s, e)
+  for (const a of positions(s, t)) {
+    for (const b of dates) {
+      const gap = Math.max(0, a < b ? b - (a + t.length) : a - (b + e.length))
+      if (gap <= MAX_GAP && (!best || gap < best.gap)) best = { gap, from: Math.min(a, b), to: Math.max(a + t.length, b + e.length) }
+    }
+  }
+  return best && page.slice(at[best.from], at[best.to - 1] + 1 + 200)
 }
 
 function priceOnPage(price: string, text: string): boolean {
@@ -57,15 +95,18 @@ function priceOnPage(price: string, text: string): boolean {
 }
 
 function ageOnPage(note: string, text: string): string | null {
-  const m = note.match(/(\d{2})\s*(\+|and over|and older|& over)/i)
+  const m = note.match(/(\d{2})\s*(\+|and over|and up|and older|& over)/i)
   if (!m) return null
   const n = m[1]
-  return new RegExp(`\\b${n}\\s*(\\+|and over|and older|& over|years)`, 'i').test(text) ? `${n}+` : null
+  return new RegExp(`\\b${n}\\s*(\\+|and over|and up|and older|& over|years)`, 'i').test(text) ? `${n}+` : null
 }
 
 export interface VerifyOptions {
   timezone: string
-  pages: Map<string, FetchedPage>
+  /** Visible text of the page the items were read from. */
+  pageText: string
+  /** Addresses we know ourselves. Any other address must stand on the page next to the event. */
+  knownAddresses?: string[]
   /** Street address -> coordinates. Injected so tests and Deno share the logic. */
   geocode: (address: string) => Promise<{ lat: number; lng: number } | null>
 }
@@ -127,42 +168,28 @@ async function verifyOne(e: AiEvent, raw: unknown, o: VerifyOptions): Promise<Ca
     return fail(e.recurring ? 'recurring_no_date' : 'no_confirmed_start', e.recurring ? 'recurring listing without a specific date' : 'no start date')
   }
 
-  const page = o.pages.get(normalizeUrl(e.source_url))
-  if (!page) return fail('not_fetched', `source_url was not fetched by web_fetch: ${e.source_url}`)
-  if (page.text === null) return fail('date_not_on_page', 'page text unavailable (PDF/binary), date cannot be verified')
-
-  const evidence = squash(e.date_evidence)
-  if (!squash(page.text).includes(evidence) && !(loose(evidence).length >= 8 && loose(page.text).includes(loose(evidence)))) {
-    return fail('date_not_on_page', `date_evidence is not text from the fetched page: "${e.date_evidence.slice(0, 120)}"`)
-  }
   if (!dateAppearsIn(e.date_evidence, e.start_date)) return fail('date_not_on_page', `date_evidence does not state ${e.start_date}`)
-  if (!dateAppearsIn(page.text, e.start_date)) return fail('date_not_on_page', `${e.start_date} does not appear on the page`)
+  const near = excerptFor(o.pageText, e.title, e.date_evidence)
+  if (!near) return fail('date_not_on_page', `the page does not show this title next to "${e.date_evidence.slice(0, 120)}"`)
 
-  // Time, price, age and free are kept only when the page states them. Otherwise they stay unknown.
-  const time = e.start_time && timeAppearsIn(page.text, e.start_time) ? e.start_time : null
-  const endTime = time && e.end_time && timeAppearsIn(page.text, e.end_time) ? e.end_time : null
-  const priceText = e.price_text && priceOnPage(e.price_text, page.text) ? e.price_text : null
-  const isFree = e.is_free === true && /\bfree\b/i.test(page.text) && (priceText === null || /free/i.test(priceText))
-  const ageNote = e.age_note ? ageOnPage(e.age_note, page.text) : null
+  // Time, price, age and free are kept only when the page states them next to this event. Otherwise they stay unknown.
+  const time = e.start_time && timeAppearsIn(near, e.start_time) ? e.start_time : null
+  const endTime = time && e.end_time && timeAppearsIn(near, e.end_time) ? e.end_time : null
+  const priceText = e.price_text && priceOnPage(e.price_text, near) ? e.price_text : null
+  const isFree = e.is_free === true && /\bfree\b/i.test(near) && (priceText === null || /free/i.test(priceText))
+  const ageNote = e.age_note ? ageOnPage(e.age_note, near) : null
   const categories = e.categories.filter((c) => (c === '21+' ? ageNote === '21+' : c === 'free' ? isFree : true))
 
-  // Location: street address geocoded by the Census geocoder; model coordinates only as a fallback.
-  let lat = e.lat
-  let lng = e.lng
-  const fullAddress = [e.address, e.city].filter(Boolean).join(', ')
-  if (e.address) {
-    const g = await o.geocode(fullAddress)
-    if (g) {
-      lat = g.lat
-      lng = g.lng
-    }
-  }
-  if (lat == null || lng == null) return fail('no_location', 'could not locate the venue (no geocodable address)')
+  // Location: only a street address the Census geocoder knows, never coordinates from the model.
+  const addressOk = e.address && (o.knownAddresses?.includes(e.address) || loose(near).includes(loose(e.address)))
+  const g = addressOk ? await o.geocode([e.address, e.city].filter(Boolean).join(', ')) : null
+  if (!g) return fail('no_location', 'could not locate the venue (no geocodable address)')
 
   const endDate = e.end_date ?? e.start_date
   return {
     sourceName: 'ai-search',
-    sourceId: normalizeUrl(e.source_url) + '#' + e.start_date + (time ?? ''),
+    // One listing page can hold several events at the same moment, so the title is part of the id.
+    sourceId: `${e.source_url}#${e.start_date}${time ?? ''}#${loose(e.title).slice(0, 60)}`,
     title: cleanText(e.title) ?? '',
     startsAt: localToUtcIso(e.start_date, time, o.timezone),
     // An end is recorded only when the page states an end time; no end time is ever invented.
@@ -172,8 +199,8 @@ async function verifyOne(e: AiEvent, raw: unknown, o: VerifyOptions): Promise<Ca
     venue: e.venue,
     address: e.address,
     city: e.city,
-    lat,
-    lng,
+    lat: g.lat,
+    lng: g.lng,
     priceText: isFree ? 'Free' : priceText,
     isFree,
     categories,

@@ -10,8 +10,6 @@ export interface AiEvent {
   venue: string | null
   address: string | null
   city: string | null
-  lat: number | null
-  lng: number | null
   price_text: string | null
   is_free: boolean | null
   age_note: string | null
@@ -25,39 +23,8 @@ export interface AiEvent {
 
 export const CATEGORIES: Category[] = ['kids', 'free', 'music', 'sports', 'shows', 'seasonal', '21+']
 
-/** The JSON shape described to the model in the prompt. */
-export const SCHEMA_PROMPT = `{
-  "events": [
-    {
-      "title": string,
-      "start_date": "YYYY-MM-DD" | null,
-      "start_time": "HH:MM" (24h, local) | null,
-      "end_date": "YYYY-MM-DD" | null,
-      "end_time": "HH:MM" | null,
-      "venue": string | null,
-      "address": string | null,
-      "city": string | null,
-      "lat": number | null,
-      "lng": number | null,
-      "price_text": string | null,
-      "is_free": boolean | null,
-      "age_note": string | null,
-      "categories": ("kids"|"free"|"music"|"sports"|"shows"|"seasonal"|"21+")[],
-      "source_url": string,
-      "date_evidence": string,
-      "recurring": boolean
-    }
-  ]
-}`
-
 const DATE = /^\d{4}-\d{2}-\d{2}$/
 const TIME = /^([01]\d|2[0-3]):[0-5]\d$/
-
-export interface InvalidItem {
-  raw: unknown
-  title: string | null
-  reason: string
-}
 
 const isStr = (v: unknown): v is string => typeof v === 'string' && v.trim().length > 0
 const strOrNull = (v: unknown): string | null | undefined =>
@@ -99,10 +66,6 @@ export function validateAiEvent(raw: unknown): { ok: true; event: AiEvent } | { 
   if ([venue, address, city, price_text, age_note].some((v) => v === undefined)) {
     return { ok: false, reason: 'a text field has the wrong type' }
   }
-  const num = (v: unknown) => (v === null || v === undefined ? null : typeof v === 'number' && Number.isFinite(v) ? v : undefined)
-  const lat = num(o.lat)
-  const lng = num(o.lng)
-  if (lat === undefined || lng === undefined) return { ok: false, reason: 'lat/lng must be numbers or null' }
   if (o.is_free !== null && o.is_free !== undefined && typeof o.is_free !== 'boolean') {
     return { ok: false, reason: 'is_free must be boolean or null' }
   }
@@ -119,8 +82,6 @@ export function validateAiEvent(raw: unknown): { ok: true; event: AiEvent } | { 
       venue: venue!,
       address: address!,
       city: city!,
-      lat,
-      lng,
       price_text: price_text!,
       is_free: (o.is_free as boolean | null | undefined) ?? null,
       age_note: age_note!,
@@ -131,16 +92,4 @@ export function validateAiEvent(raw: unknown): { ok: true; event: AiEvent } | { 
       recurring: o.recurring,
     },
   }
-}
-
-/** Pull the JSON object out of the model's final text (tolerates ```json fences and stray prose). */
-export function parseAiJson(text: string): { events: unknown[] } {
-  const fenced = text.match(/```(?:json)?\s*([\s\S]*?)```/i)
-  const body = fenced ? fenced[1] : text
-  const start = body.indexOf('{')
-  const end = body.lastIndexOf('}')
-  if (start < 0 || end <= start) throw new Error('no JSON object in model output')
-  const parsed = JSON.parse(body.slice(start, end + 1))
-  if (!parsed || !Array.isArray(parsed.events)) throw new Error('JSON has no "events" array')
-  return parsed
 }

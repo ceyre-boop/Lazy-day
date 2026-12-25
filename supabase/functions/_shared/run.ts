@@ -5,17 +5,15 @@ import { adapters as defaultAdapters } from './adapters/index.ts'
 import type { SourceAdapter } from './adapters/types.ts'
 import { createPoliteGet } from './robots.ts'
 import { haversineMiles } from './normalize.ts'
-import { createAiSearchAdapter, AI_SEARCH, type AiSearchReport, type MessageRunner } from './ai-search/adapter.ts'
+import { createAiSearchAdapter, AI_SEARCH, type AiSearchReport } from './ai-search/adapter.ts'
+import type { AskGemini } from './ai-search/gemini.ts'
 
 export const WINDOW_DAYS = 30
 
 export interface RunDeps {
-  /** Runs the Anthropic Messages API for the ai-search source. Omit to skip ai-search. */
-  aiRunner?: MessageRunner
+  /** Asks Gemini, for the ai-search source. Omit to skip ai-search. */
+  aiAsk?: AskGemini
   aiGeocode?: (address: string) => Promise<{ lat: number; lng: number } | null>
-  aiHints?: { likes: string[]; avoids: string[] }
-  aiMaxSearches?: number
-  aiMaxFetches?: number
   /** Ticketmaster is off unless both enabled and keyed. */
   enableTicketmaster?: boolean
   ticketmasterKey?: string
@@ -61,8 +59,8 @@ export async function runRegion(region: Region, deps: RunDeps = {}): Promise<Reg
     }
   }
 
-  const ai = deps.aiRunner ? createAiSearchAdapter({ run: deps.aiRunner, geocode: deps.aiGeocode, hints: deps.aiHints, maxSearches: deps.aiMaxSearches, maxFetches: deps.aiMaxFetches }) : null
-  if (!ai) sourceErrors.push('ai-search: skipped, ANTHROPIC_API_KEY not set')
+  const ai = deps.aiAsk ? createAiSearchAdapter({ ask: deps.aiAsk, geocode: deps.aiGeocode }) : null
+  if (!ai) sourceErrors.push('ai-search: skipped, no Gemini key set')
 
   const get = createPoliteGet(deps.fetchFn)
   for (const a of [...(ai ? [ai] : []), ...(deps.adapters ?? defaultAdapters)]) {
@@ -78,6 +76,8 @@ export async function runRegion(region: Region, deps: RunDeps = {}): Promise<Reg
       sourceErrors.push(`${a.name}: ${(e as Error).message}`)
     }
   }
+
+  sourceErrors.push(...(ai?.lastReport?.pageErrors ?? []).map((e) => `ai-search: ${e}`))
 
   const { rows, dropped } = runRules(candidates, { now, end }, {
     region,
