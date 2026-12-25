@@ -56,3 +56,9 @@ export async function geocode(query: string): Promise<Place | null> {
   const p = j.results?.[0]
   return p ? { lat: p.latitude, lng: p.longitude, label: [p.name, p.admin1].filter(Boolean).join(', ') } : null
 }
+
+/** A link can name a starting place (?near=Detroit), for screens that can't share a location, like a TV. */
+export async function getLinkPlace(): Promise<Place | null> {
+  const near = typeof window === 'undefined' ? null : new URLSearchParams(window.location?.search ?? '').get('near')
+  return near ? geocode(near).catch(() => null) : null
+}

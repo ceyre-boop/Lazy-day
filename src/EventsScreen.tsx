@@ -3,7 +3,7 @@ import { ActivityIndicator, RefreshControl, ScrollView, SectionList, StyleSheet,
 import { SafeAreaView } from 'react-native-safe-area-context'
 import { Chip } from './components/Chip'
 import { EventCard } from './components/EventCard'
-import { dayChips, filterEvents, groupByDay, updatedLabel } from './lib/events'
+import { cleanTitle, dayChips, filterEvents, groupByDay, updatedLabel } from './lib/events'
 import type { Place } from './lib/location'
 import { supabase, supabaseConfigured, triggerRefresh } from './lib/supabase'
 import { dismiss, emptyTaste, like, loadTaste, opened, pickedForYou, saveTaste, searchHints, unlike, type Taste } from './lib/taste'
@@ -51,7 +51,7 @@ export function EventsScreen({ place, radius, onRadius, onChangePlace }: Props) 
     if (err) setError(err.message)
     else {
       setError(null)
-      setEvents((data ?? []) as AppEvent[])
+      setEvents(((data ?? []) as AppEvent[]).map((e) => ({ ...e, title: cleanTitle(e.title) })))
     }
   }, [place.lat, place.lng, radius])
 

@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { dayHeader, dayKey, addDays, filterEvents, groupByDay, noteLabel, timeLabel } from './events'
+import { cleanTitle, dayHeader, dayKey, addDays, filterEvents, groupByDay, noteLabel, timeLabel } from './events'
 import type { AppEvent } from './types'
 
 const now = new Date(2026, 9, 28, 12, 0) // local Oct 28 2026
@@ -45,4 +45,10 @@ describe('grouping and labels', () => {
     expect(noteLabel(ev({ price_text: '$20', age_note: '21+' }))).toBe('21+ · $20')
     expect(noteLabel(ev({ is_free: true }))).toBeNull()
   })
+})
+
+test('cleanTitle repairs broken quotes and leaves real question marks alone', () => {
+  expect(cleanTitle('George Balanchine???s The Nutcracker?? in Shared Reality')).toBe("George Balanchine's The Nutcracker in Shared Reality")
+  expect(cleanTitle("Who's Afraid of Virginia Woolf?")).toBe("Who's Afraid of Virginia Woolf?")
+  expect(cleanTitle('What??')).toBe('What??')
 })

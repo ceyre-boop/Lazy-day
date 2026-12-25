@@ -83,3 +83,6 @@ export function updatedLabel(events: AppEvent[]): string {
   const d = new Date(newest)
   return `Updated ${d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}, ${d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}`
 }
+
+/** Ticketmaster sends some titles with curly quotes and trademark signs already turned into "???" and "??". */
+export const cleanTitle = (t: string) => t.replace(/(\w)\?{3}s\b/g, "$1's").replace(/(\w)\?{2}(?=\s)/g, '$1')

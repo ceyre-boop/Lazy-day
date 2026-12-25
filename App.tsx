@@ -6,7 +6,7 @@ import { ActivityIndicator, useColorScheme, View } from 'react-native'
 import { SafeAreaProvider } from 'react-native-safe-area-context'
 import { LocationPrompt } from './src/components/LocationPrompt'
 import { EventsScreen } from './src/EventsScreen'
-import { clearPlace, getDevicePlace, loadPlace, loadRadius, savePlace, saveRadius, type Place } from './src/lib/location'
+import { clearPlace, getDevicePlace, getLinkPlace, loadPlace, loadRadius, savePlace, saveRadius, type Place } from './src/lib/location'
 import { DEFAULT_RADIUS } from './src/lib/types'
 import { usePalette } from './src/theme'
 
@@ -25,7 +25,7 @@ export default function App() {
       if (saved) setPlace(saved)
       else {
         // First launch: ask for location. Denied -> LocationPrompt (city/ZIP) renders below.
-        const device = await getDevicePlace().catch(() => null)
+        const device = (await getLinkPlace()) ?? (await getDevicePlace().catch(() => null))
         if (device) {
           setPlace(device)
           savePlace(device)
