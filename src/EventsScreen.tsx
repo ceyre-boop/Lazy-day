@@ -3,12 +3,16 @@ import { ActivityIndicator, RefreshControl, ScrollView, SectionList, StyleSheet,
 import { SafeAreaView } from 'react-native-safe-area-context'
 import { Chip } from './components/Chip'
 import { EventCard } from './components/EventCard'
-import { cleanTitle, dayChips, filterEvents, groupByDay, updatedLabel } from './lib/events'
+import { PlaceIdeas } from './components/PlaceIdeas'
+import { cleanTitle, dayChips, dayHeader, dayKey, filterEvents, groupByDay, updatedLabel } from './lib/events'
+import { askedFor, closestEvents, milesFrom } from './lib/fallback'
 import type { Place } from './lib/location'
 import { supabase, supabaseConfigured, triggerRefresh } from './lib/supabase'
 import { dismiss, emptyTaste, like, loadTaste, opened, pickedForYou, saveTaste, searchHints, unlike, type Taste } from './lib/taste'
 import { DEFAULT_RADIUS, RADIUS_OPTIONS, TYPE_CHIPS, type AppEvent, type EventType } from './lib/types'
 import { fonts, usePalette } from './theme'
+
+const MAX_RADIUS = Math.max(...RADIUS_OPTIONS)
 
 interface Props {
   place: Place
@@ -19,6 +23,7 @@ interface Props {
 
 export function EventsScreen({ place, radius, onRadius, onChangePlace }: Props) {
   const c = usePalette()
+  // Everything within the widest radius, so a narrower choice always has something to fall back on.
   const [events, setEvents] = useState<AppEvent[]>([])
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
@@ -47,13 +52,13 @@ export function EventsScreen({ place, radius, onRadius, onChangePlace }: Props) 
       setError('Supabase is not configured. Set SUPABASE_URL and SUPABASE_ANON_KEY in .env and restart.')
       return
     }
-    const { data, error: err } = await supabase.rpc('events_near', { user_lat: place.lat, user_lng: place.lng, radius_mi: radius })
+    const { data, error: err } = await supabase.rpc('events_near', { user_lat: place.lat, user_lng: place.lng, radius_mi: MAX_RADIUS })
     if (err) setError(err.message)
     else {
       setError(null)
       setEvents(((data ?? []) as AppEvent[]).map((e) => ({ ...e, title: cleanTitle(e.title) })))
     }
-  }, [place.lat, place.lng, radius])
+  }, [place.lat, place.lng])
 
   useEffect(() => {
     setLoading(true)
@@ -87,13 +92,24 @@ export function EventsScreen({ place, radius, onRadius, onChangePlace }: Props) 
       return next
     })
 
-  const visible = useMemo(() => events.filter((e) => !taste.dismissed.includes(e.id)), [events, taste.dismissed])
+  const wide = useMemo(() => events.filter((e) => !taste.dismissed.includes(e.id)), [events, taste.dismissed])
+  const visible = useMemo(() => (radius >= MAX_RADIUS ? wide : wide.filter((e) => milesFrom(place, e) <= radius)), [wide, radius, place])
   const forYou = useMemo(() => (savedOnly ? [] : pickedForYou(taste, filterEvents(visible, day, types))), [taste, visible, day, types, savedOnly])
   const sections = useMemo(() => {
     const base = savedOnly ? Object.values(taste.liked).filter((e) => new Date(e.starts_at) >= now) : filterEvents(visible, day, types)
     const days = groupByDay(base, now)
     return forYou.length ? [{ key: 'foryou', title: 'Picked for you', data: forYou }, ...days] : days
   }, [visible, day, types, now, forYou, savedOnly, taste.liked])
+  // Nothing matches exactly: say so, and show the closest things instead of an empty page.
+  const noMatch = sections.length === 0
+  const shown = useMemo(
+    () => (noMatch ? (savedOnly ? closestEvents(visible, wide, null, new Set(), now) : closestEvents(visible, wide, day, types, now)) : sections),
+    [noMatch, savedOnly, visible, wide, day, types, now, sections],
+  )
+  const asked = askedFor(day, types, now)
+  const emptyNote = savedOnly
+    ? 'Nothing saved yet. Tap the heart on events you like and the app will learn what to show you.'
+    : `Nothing listed${asked ? ` for ${asked}` : ''} within ${radius} mi.${shown.length ? ' Here’s what’s closest.' : ''}`
   const chips = useMemo(() => dayChips(now), [now])
 
   return (
@@ -135,14 +151,18 @@ export function EventsScreen({ place, radius, onRadius, onChangePlace }: Props) 
       {loading ? (
         <ActivityIndicator style={{ marginTop: 40 }} color={c.accent} />
       ) : error ? (
-        <Text style={[styles.empty, { color: c.muted }]}>{error}</Text>
+        <ScrollView contentContainerStyle={styles.list}>
+          <Text style={[styles.empty, { color: c.muted }]}>{error}</Text>
+          <PlaceIdeas place={place} types={types} />
+        </ScrollView>
       ) : (
         <SectionList
-          sections={sections}
+          sections={shown}
           keyExtractor={(e, i) => e.id + i}
-          renderItem={({ item }) => (
+          renderItem={({ item, section }) => (
             <EventCard
               event={item}
+              day={section.key.startsWith('closest') ? dayHeader(dayKey(new Date(item.starts_at)), now) : undefined}
               saved={Boolean(taste.liked[item.id])}
               onLike={() => learn((t) => (t.liked[item.id] ? unlike(t, item) : like(t, item)))}
               onDismiss={() => learn((t) => dismiss(t, item))}
@@ -155,8 +175,13 @@ export function EventsScreen({ place, radius, onRadius, onChangePlace }: Props) 
           stickySectionHeadersEnabled
           contentContainerStyle={styles.list}
           refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={c.accent} colors={[c.accent]} />}
-          ListEmptyComponent={<Text style={[styles.empty, { color: c.muted }]}>{savedOnly ? 'Nothing saved yet. Tap the heart on events you like and the app will learn what to show you.' : 'Nothing matches those filters. Try turning one off.'}</Text>}
-          ListFooterComponent={events.length ? <Text style={[styles.footer, { color: c.muted }]}>{updatedLabel(events)}</Text> : undefined}
+          ListHeaderComponent={noMatch ? <Text style={[styles.note, { color: c.muted }]}>{emptyNote}</Text> : undefined}
+          ListFooterComponent={
+            <>
+              {noMatch ? <PlaceIdeas place={place} types={savedOnly ? new Set() : types} /> : null}
+              {events.length ? <Text style={[styles.footer, { color: c.muted }]}>{updatedLabel(events)}</Text> : null}
+            </>
+          }
         />
       )}
     </SafeAreaView>
@@ -177,5 +202,6 @@ const styles = StyleSheet.create({
   list: { paddingHorizontal: 16, paddingBottom: 32, flexGrow: 1 },
   dayHeader: { fontFamily: fonts.heading, fontSize: 20, paddingTop: 12, paddingBottom: 6 },
   empty: { fontFamily: fonts.body, fontSize: 16, textAlign: 'center', marginTop: 48, paddingHorizontal: 24 },
+  note: { fontFamily: fonts.body, fontSize: 16, marginTop: 12 },
   footer: { fontFamily: fonts.body, fontSize: 13, textAlign: 'center', marginTop: 16 },
 })

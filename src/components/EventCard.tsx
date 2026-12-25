@@ -9,20 +9,22 @@ const TAG_LABEL: Record<string, string> = {
 
 interface Props {
   event: AppEvent
+  /** Shown before the time when the section's title doesn't name the day. */
+  day?: string
   saved?: boolean
   onLike?: () => void
   onDismiss?: () => void
   onOpen?: () => void
 }
 
-export function EventCard({ event, saved, onLike, onDismiss, onOpen }: Props) {
+export function EventCard({ event, day, saved, onLike, onDismiss, onOpen }: Props) {
   const c = usePalette()
   const where = [event.venue, event.city].filter(Boolean).join(' · ')
   const note = noteLabel(event)
   const tags = event.categories.filter((t) => t !== 'free' && TAG_LABEL[t])
   return (
     <View style={[styles.card, { backgroundColor: c.card, borderColor: c.border }]}>
-      <Text style={[styles.time, { color: c.accent }]}>{timeLabel(event)}</Text>
+      <Text style={[styles.time, { color: c.accent }]}>{[day, timeLabel(event)].filter(Boolean).join(' · ')}</Text>
       <Text style={[styles.title, { color: c.text }]}>{event.title}</Text>
       {where ? <Text style={[styles.meta, { color: c.muted }]}>{where}</Text> : null}
       {note ? <Text style={[styles.meta, { color: c.muted }]}>{note}</Text> : null}
